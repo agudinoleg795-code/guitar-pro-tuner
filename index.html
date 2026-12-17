@@ -3,26 +3,25 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Guitar Pro Tuner & Metronome</title>
+    <title>Guitar Pro Tuner</title>
     <link rel="icon" type="image/png" href="icon.png">
-    <link rel="apple-touch-icon" href="icon.png">
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
     <div class="app-container">
-        <!-- Вкладка 1: ГИТАРНЫЙ ТЮНЕР -->
+        <!-- Вкладка 1: ТЮНЕР -->
         <main id="tab-tuner" class="tab-content active">
             <header class="top-bar">
-                <h2>ГИТАРА</h2>
+                <h2>ТЮНЕР</h2>
                 <select id="tuning-select" class="pro-select">
-                    <option value="standard">Standard E (E A D G B E)</option>
-                    <option value="dropd">Drop D (D A D G B E)</option>
-                    <option value="eb">Eb / Полтона вниз (Eb Ab Db Gb Bb Eb)</option>
-                    <option value="dstd">D Standard / Тон вниз (D G C F A D)</option>
-                    <option value="dropc">Drop C (C G C F A D)</option>
-                    <option value="openg">Open G (D G D G B D)</option>
-                    <option value="opend">Open D (D A D F# A D)</option>
-                    <option value="chromatic">Хроматический (Все ноты)</option>
+                    <option value="standard">Standard E</option>
+                    <option value="dropd">Drop D</option>
+                    <option value="eb">Eb (-0.5 тона)</option>
+                    <option value="dstd">D Standard (-1 тон)</option>
+                    <option value="dropc">Drop C</option>
+                    <option value="openg">Open G</option>
+                    <option value="opend">Open D</option>
+                    <option value="chromatic">Хроматический</option>
                 </select>
             </header>
 
@@ -34,9 +33,9 @@
                     <div id="tuner-needle" class="needle"></div>
                 </div>
                 <div class="cents-labels">
-                    <span>-50 центов</span>
+                    <span>-50</span>
                     <span>0</span>
-                    <span>+50 центов</span>
+                    <span>+50</span>
                 </div>
 
                 <div id="note-name" class="note-big">--</div>
@@ -45,7 +44,7 @@
             </div>
 
             <div class="strings-wrapper">
-                <div class="strings-hint">Нажми на струну, чтобы услышать эталон</div>
+                <div class="strings-hint">Нажми на струну для эталона</div>
                 <div id="strings-container" class="strings-grid"></div>
             </div>
 
@@ -57,11 +56,11 @@
             <header class="top-bar">
                 <h2>МЕТРОНОМ</h2>
                 <select id="time-sig" class="pro-select">
-                    <option value="4">4/4 (Рок / Поп)</option>
-                    <option value="3">3/4 (Вальс)</option>
-                    <option value="6">6/8 (Баллада)</option>
-                    <option value="2">2/4 (Марш / Панк)</option>
-                    <option value="5">5/4 (Сложный)</option>
+                    <option value="4">4/4</option>
+                    <option value="3">3/4</option>
+                    <option value="6">6/8</option>
+                    <option value="2">2/4</option>
+                    <option value="5">5/4</option>
                 </select>
             </header>
 
@@ -80,9 +79,9 @@
 
             <div class="metro-controls">
                 <select id="sound-type" class="pro-select full-width">
-                    <option value="wood">Звук: Деревянный блок (Классика)</option>
-                    <option value="beep">Звук: Студийный клик</option>
-                    <option value="hihat">Звук: Барабанный хай-хэт</option>
+                    <option value="wood">Звук: Дерево</option>
+                    <option value="beep">Звук: Студия</option>
+                    <option value="hihat">Звук: Хай-хэт</option>
                 </select>
                 <div class="action-row">
                     <button id="btn-tap" class="btn-secondary">TAP TEMPO</button>
@@ -100,10 +99,10 @@
                 <div class="tone-freq-big"><span id="tone-hz">440</span> Hz</div>
                 <input type="range" id="tone-slider" min="70" max="880" value="440" class="pro-slider">
                 <div class="preset-row">
-                    <button class="btn-chip" data-hz="440">Ля 440 Hz</button>
-                    <button class="btn-chip" data-hz="432">Ля 432 Hz</button>
-                    <button class="btn-chip" data-hz="82">6-я Ми (82 Hz)</button>
-                    <button class="btn-chip" data-hz="73">6-я Ре / Drop D (73 Hz)</button>
+                    <button class="btn-chip" data-hz="440">440 Hz</button>
+                    <button class="btn-chip" data-hz="432">432 Hz</button>
+                    <button class="btn-chip" data-hz="82">6-я E (82 Hz)</button>
+                    <button class="btn-chip" data-hz="73">Drop D (73 Hz)</button>
                 </div>
                 <button id="btn-tone-toggle" class="btn-primary">🔊 Включить звук</button>
             </div>
