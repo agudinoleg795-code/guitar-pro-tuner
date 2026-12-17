@@ -8,8 +8,6 @@ const AdManager = {
         if (now - this.lastAdTime < this.cooldownMs) return;
 
         this.lastAdTime = now;
-        console.log('[РСЯ Interstitial] Запрос показа. Причина:', reason);
-
         if (window.AndroidAds && typeof window.AndroidAds.showInterstitial === 'function') {
             window.AndroidAds.showInterstitial();
         }
@@ -101,7 +99,7 @@ const GUITAR_TUNINGS = {
         { string: 2, note: "A3", freq: 220.00 },
         { string: 1, note: "D4", freq: 293.66 }
     ],
-    chromatic: []
+    chromatic: new Array()
 };
 let micStream = null;
 let analyser = null;
@@ -109,7 +107,8 @@ let tunerRunning = false;
 let smoothCents = 0;
 let smoothFreq = 0;
 let lastValidTime = 0;
-let freqHistory = [];
+let freqHistory = new Array();
+let stableFrames = 0;
 
 const tuningSelect = document.getElementById('tuning-select');
 const stringsContainer = document.getElementById('strings-container');
@@ -190,14 +189,13 @@ document.getElementById('btn-mic').addEventListener('click', async function() {
         });
         const source = ctx.createMediaStreamSource(micStream);
 
-        // Фильтр низких частот (отрезает визг обертонов выше 420 Гц)
         const lowPass = ctx.createBiquadFilter();
         lowPass.type = 'lowpass';
-        lowPass.frequency.value = 420;
-        lowPass.Q.value = 1.0;
+        lowPass.frequency.value = 600;
+        lowPass.Q.value = 0.7;
 
         analyser = ctx.createAnalyser();
-        analyser.fftSize = 2048; // Быстрый буфер без лагов
+        analyser.fftSize = 2048;
 
         source.connect(lowPass);
         lowPass.connect(analyser);
@@ -205,7 +203,7 @@ document.getElementById('btn-mic').addEventListener('click', async function() {
         tunerRunning = true;
         smoothCents = 0;
         smoothFreq = 0;
-        freqHistory = [];
+        freqHistory = new Array();
         this.textContent = '⏹ Остановить';
         this.classList.add('stop');
         document.getElementById('tuner-status').textContent = 'Дерните любую струну...';
@@ -215,14 +213,13 @@ document.getElementById('btn-mic').addEventListener('click', async function() {
     }
 });
 
-// Быстрый алгоритм YIN с ограничением диапазона гитары (55 - 450 Гц)
 function yinPitch(buf, sampleRate) {
     let rms = 0;
     for (let i = 0; i < buf.length; i++) rms += buf[i] * buf[i];
     rms = Math.sqrt(rms / buf.length);
-    if (rms < 0.015) return -1;
+    if (rms < 0.012) return -1;
 
-    const minTau = Math.floor(sampleRate / 450);
+    const minTau = Math.floor(sampleRate / 750);
     const maxTau = Math.min(Math.floor(buf.length / 2), Math.floor(sampleRate / 55));
     const yinBuffer = new Float32Array(maxTau + 1);
 
@@ -239,7 +236,7 @@ function yinPitch(buf, sampleRate) {
         yinBuffer[tau] = (runningSum === 0) ? 1 : (sum * tau) / runningSum;
     }
 
-    const threshold = 0.14;
+    const threshold = 0.16;
     let tauEstimate = -1;
     for (let tau = minTau; tau < maxTau; tau++) {
         if (yinBuffer[tau] < threshold) {
@@ -267,24 +264,24 @@ function yinPitch(buf, sampleRate) {
     return sampleRate / betterTau;
 }
 
-let stableFrames = 0;
-
 function getMedian(arr) {
-    const sorted = [...arr].sort((a, b) => a - b);
+    const sorted = arr.slice().sort((a, b) => a - b);
     const mid = Math.floor(sorted.length / 2);
     return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
-
 function updateTuner() {
     if (!tunerRunning) return;
     const buf = new Float32Array(analyser.fftSize);
     analyser.getFloatTimeDomainData(buf);
-    const rawFreq = yinPitch(buf, audioCtx.sampleRate);
+    let rawFreq = yinPitch(buf, audioCtx.sampleRate);
 
-    if (rawFreq !== -1 && rawFreq > 58 && rawFreq < 440) {
+    if (rawFreq !== -1 && rawFreq > 55 && rawFreq < 750) {
+        if (rawFreq > 355 && rawFreq < 430) {
+            rawFreq = rawFreq / 2;
+        }
+
         lastValidTime = Date.now();
 
-        // Медианный буфер на 5 замеров: отрезает одиночные глюки и выбросы
         freqHistory.push(rawFreq);
         if (freqHistory.length > 5) freqHistory.shift();
         const medianFreq = getMedian(freqHistory);
@@ -324,7 +321,7 @@ function updateTuner() {
                 b.classList.toggle('detected', i === closestIdx);
             });
 
-            if (Math.abs(targetCents) <= 4 && stableFrames > 18) {
+            if (Math.abs(targetCents) <= 4 && stableFrames > 15) {
                 const btn = document.getElementById('str-btn-' + closestIdx);
                 if (btn) btn.classList.add('tuned');
             }
@@ -359,7 +356,7 @@ function updateTuner() {
     } else if (Date.now() - lastValidTime > 1000) {
         smoothFreq = 0;
         stableFrames = 0;
-        freqHistory = [];
+        freqHistory = new Array();
         smoothCents = smoothCents * 0.85;
         document.getElementById('tuner-needle').style.left = (50 + smoothCents) + '%';
     }
@@ -467,16 +464,16 @@ document.getElementById('btn-metro-start').addEventListener('click', function() 
     }
 });
 
-let tapTimes = [];
+let tapTimes = new Array();
 document.getElementById('btn-tap').addEventListener('click', () => {
     const now = Date.now();
     if (tapTimes.length > 0 && now - tapTimes[tapTimes.length - 1] > 2000) {
-        tapTimes = [];
+        tapTimes = new Array();
     }
     tapTimes.push(now);
     if (tapTimes.length > 1) {
         if (tapTimes.length > 5) tapTimes.shift();
-        let intervals = [];
+        let intervals = new Array();
         for (let i = 1; i < tapTimes.length; i++) intervals.push(tapTimes[i] - tapTimes[i - 1]);
         const avg = intervals.reduce((a, b) => a + b) / intervals.length;
         setBpm(Math.round(60000 / avg));
