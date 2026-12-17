@@ -109,6 +109,7 @@ let tunerRunning = false;
 let smoothCents = 0;
 let smoothFreq = 0;
 let lastValidTime = 0;
+let freqHistory = [];
 
 const tuningSelect = document.getElementById('tuning-select');
 const stringsContainer = document.getElementById('strings-container');
@@ -188,12 +189,23 @@ document.getElementById('btn-mic').addEventListener('click', async function() {
             }
         });
         const source = ctx.createMediaStreamSource(micStream);
+
+        // Фильтр низких частот (отрезает визг обертонов выше 420 Гц)
+        const lowPass = ctx.createBiquadFilter();
+        lowPass.type = 'lowpass';
+        lowPass.frequency.value = 420;
+        lowPass.Q.value = 1.0;
+
         analyser = ctx.createAnalyser();
-        analyser.fftSize = 4096;
-        source.connect(analyser);
+        analyser.fftSize = 2048; // Быстрый буфер без лагов
+
+        source.connect(lowPass);
+        lowPass.connect(analyser);
+
         tunerRunning = true;
         smoothCents = 0;
         smoothFreq = 0;
+        freqHistory = [];
         this.textContent = '⏹ Остановить';
         this.classList.add('stop');
         document.getElementById('tuner-status').textContent = 'Дерните любую струну...';
@@ -203,37 +215,35 @@ document.getElementById('btn-mic').addEventListener('click', async function() {
     }
 });
 
-// Точный алгоритм YIN (отсекает гармоники и не прыгает на октаву вверх)
+// Быстрый алгоритм YIN с ограничением диапазона гитары (55 - 450 Гц)
 function yinPitch(buf, sampleRate) {
     let rms = 0;
     for (let i = 0; i < buf.length; i++) rms += buf[i] * buf[i];
     rms = Math.sqrt(rms / buf.length);
-    if (rms < 0.018) return -1; // Порог громкости, чтобы не ловить фоновый шум
+    if (rms < 0.015) return -1;
 
-    const halfSize = Math.floor(buf.length / 2);
-    const yinBuffer = new Float32Array(halfSize);
+    const minTau = Math.floor(sampleRate / 450);
+    const maxTau = Math.min(Math.floor(buf.length / 2), Math.floor(sampleRate / 55));
+    const yinBuffer = new Float32Array(maxTau + 1);
 
-    for (let tau = 0; tau < halfSize; tau++) {
+    let runningSum = 0;
+    yinBuffer[0] = 1;
+
+    for (let tau = 1; tau <= maxTau; tau++) {
         let sum = 0;
-        for (let i = 0; i < halfSize; i++) {
+        for (let i = 0; i < maxTau; i++) {
             const delta = buf[i] - buf[i + tau];
             sum += delta * delta;
         }
-        yinBuffer[tau] = sum;
+        runningSum += sum;
+        yinBuffer[tau] = (runningSum === 0) ? 1 : (sum * tau) / runningSum;
     }
 
-    yinBuffer[0] = 1;
-    let runningSum = 0;
-    for (let tau = 1; tau < halfSize; tau++) {
-        runningSum += yinBuffer[tau];
-        yinBuffer[tau] *= tau / runningSum;
-    }
-
-    const threshold = 0.15;
+    const threshold = 0.14;
     let tauEstimate = -1;
-    for (let tau = 2; tau < halfSize; tau++) {
+    for (let tau = minTau; tau < maxTau; tau++) {
         if (yinBuffer[tau] < threshold) {
-            while (tau + 1 < halfSize && yinBuffer[tau + 1] < yinBuffer[tau]) {
+            while (tau + 1 < maxTau && yinBuffer[tau + 1] < yinBuffer[tau]) {
                 tau++;
             }
             tauEstimate = tau;
@@ -243,9 +253,8 @@ function yinPitch(buf, sampleRate) {
 
     if (tauEstimate === -1) return -1;
 
-    // Параболическая интерполяция для точности до 0.1 Гц
     let betterTau = tauEstimate;
-    if (tauEstimate > 0 && tauEstimate < halfSize - 1) {
+    if (tauEstimate > 1 && tauEstimate < maxTau - 1) {
         const s0 = yinBuffer[tauEstimate - 1];
         const s1 = yinBuffer[tauEstimate];
         const s2 = yinBuffer[tauEstimate + 1];
@@ -260,20 +269,31 @@ function yinPitch(buf, sampleRate) {
 
 let stableFrames = 0;
 
+function getMedian(arr) {
+    const sorted = [...arr].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
 function updateTuner() {
     if (!tunerRunning) return;
     const buf = new Float32Array(analyser.fftSize);
     analyser.getFloatTimeDomainData(buf);
-    const freq = yinPitch(buf, audioCtx.sampleRate);
+    const rawFreq = yinPitch(buf, audioCtx.sampleRate);
 
-    if (freq !== -1 && freq > 55 && freq < 900) {
+    if (rawFreq !== -1 && rawFreq > 58 && rawFreq < 440) {
         lastValidTime = Date.now();
-        // Плавное экспоненциальное сглаживание частоты
-        if (smoothFreq === 0 || Math.abs(freq - smoothFreq) > 15) {
-            smoothFreq = freq;
+
+        // Медианный буфер на 5 замеров: отрезает одиночные глюки и выбросы
+        freqHistory.push(rawFreq);
+        if (freqHistory.length > 5) freqHistory.shift();
+        const medianFreq = getMedian(freqHistory);
+
+        if (smoothFreq === 0 || Math.abs(medianFreq - smoothFreq) > 12) {
+            smoothFreq = medianFreq;
             stableFrames = 0;
         } else {
-            smoothFreq = smoothFreq * 0.78 + freq * 0.22;
+            smoothFreq = smoothFreq * 0.8 + medianFreq * 0.2;
             stableFrames++;
         }
 
@@ -304,8 +324,7 @@ function updateTuner() {
                 b.classList.toggle('detected', i === closestIdx);
             });
 
-            // Струна засчитывается настроенной только если держится ровно ~0.4 сек
-            if (Math.abs(targetCents) <= 4 && stableFrames > 15) {
+            if (Math.abs(targetCents) <= 4 && stableFrames > 18) {
                 const btn = document.getElementById('str-btn-' + closestIdx);
                 if (btn) btn.classList.add('tuned');
             }
@@ -318,8 +337,7 @@ function updateTuner() {
             targetCents = (noteNum - roundedNote) * 100;
         }
 
-        // Плавная инерция стрелки (убирает резкие скачки)
-        smoothCents = smoothCents * 0.72 + targetCents * 0.28;
+        smoothCents = smoothCents * 0.78 + targetCents * 0.22;
 
         document.getElementById('note-name').textContent = displayNote;
         document.getElementById('note-freq').textContent = smoothFreq.toFixed(1) + ' Hz';
@@ -338,10 +356,10 @@ function updateTuner() {
             document.getElementById('note-name').style.color = '#ffffff';
             status.textContent = smoothCents < 0 ? 'Подтяните колок ↑' : 'Ослабьте колок ↓';
         }
-    } else if (Date.now() - lastValidTime > 1200) {
-        // Плавно возвращаем стрелку в центр при тишине
+    } else if (Date.now() - lastValidTime > 1000) {
         smoothFreq = 0;
         stableFrames = 0;
+        freqHistory = [];
         smoothCents = smoothCents * 0.85;
         document.getElementById('tuner-needle').style.left = (50 + smoothCents) + '%';
     }
@@ -349,7 +367,7 @@ function updateTuner() {
 }
 
 // ==========================================
-// 2. МЕТРОНОМ (Точный планировщик Web Audio)
+// 2. МЕТРОНОМ
 // ==========================================
 let bpm = 120;
 let beatsPerMeasure = 4;
@@ -449,7 +467,6 @@ document.getElementById('btn-metro-start').addEventListener('click', function() 
     }
 });
 
-// Tap Tempo
 let tapTimes = [];
 document.getElementById('btn-tap').addEventListener('click', () => {
     const now = Date.now();
@@ -467,7 +484,7 @@ document.getElementById('btn-tap').addEventListener('click', () => {
 });
 
 // ==========================================
-// 3. КАМЕРТОН (Генератор частоты)
+// 3. КАМЕРТОН
 // ==========================================
 let toneOsc = null;
 const toneSlider = document.getElementById('tone-slider');
