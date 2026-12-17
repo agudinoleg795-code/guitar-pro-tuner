@@ -106,7 +106,9 @@ const GUITAR_TUNINGS = {
 let micStream = null;
 let analyser = null;
 let tunerRunning = false;
-let tunedStrings = new Set();
+let smoothCents = 0;
+let smoothFreq = 0;
+let lastValidTime = 0;
 
 const tuningSelect = document.getElementById('tuning-select');
 const stringsContainer = document.getElementById('strings-container');
@@ -114,7 +116,6 @@ const targetBadge = document.getElementById('target-string-badge');
 
 function renderStrings() {
     const mode = tuningSelect.value;
-    tunedStrings.clear();
     stringsContainer.innerHTML = '';
 
     if (mode === 'chromatic') {
@@ -191,6 +192,8 @@ document.getElementById('btn-mic').addEventListener('click', async function() {
         analyser.fftSize = 4096;
         source.connect(analyser);
         tunerRunning = true;
+        smoothCents = 0;
+        smoothFreq = 0;
         this.textContent = '⏹ Остановить';
         this.classList.add('stop');
         document.getElementById('tuner-status').textContent = 'Дерните любую струну...';
@@ -200,66 +203,91 @@ document.getElementById('btn-mic').addEventListener('click', async function() {
     }
 });
 
-function autoCorrelate(buf, sampleRate) {
-    let SIZE = buf.length;
+// Точный алгоритм YIN (отсекает гармоники и не прыгает на октаву вверх)
+function yinPitch(buf, sampleRate) {
     let rms = 0;
-    for (let i = 0; i < SIZE; i++) rms += buf[i] * buf[i];
-    rms = Math.sqrt(rms / SIZE);
-    if (rms < 0.012) return -1;
+    for (let i = 0; i < buf.length; i++) rms += buf[i] * buf[i];
+    rms = Math.sqrt(rms / buf.length);
+    if (rms < 0.018) return -1; // Порог громкости, чтобы не ловить фоновый шум
 
-    let r1 = 0, r2 = SIZE - 1, thres = 0.2;
-    for (let i = 0; i < SIZE / 2; i++) if (Math.abs(buf[i]) < thres) { r1 = i; break; }
-    for (let i = 1; i < SIZE / 2; i++) if (Math.abs(buf[SIZE - i]) < thres) { r2 = SIZE - i; break; }
+    const halfSize = Math.floor(buf.length / 2);
+    const yinBuffer = new Float32Array(halfSize);
 
-    buf = buf.slice(r1, r2);
-    SIZE = buf.length;
+    for (let tau = 0; tau < halfSize; tau++) {
+        let sum = 0;
+        for (let i = 0; i < halfSize; i++) {
+            const delta = buf[i] - buf[i + tau];
+            sum += delta * delta;
+        }
+        yinBuffer[tau] = sum;
+    }
 
-    let c = new Array(SIZE).fill(0);
-    for (let i = 0; i < SIZE; i++) {
-        for (let j = 0; j < SIZE - i; j++) {
-            c[i] += buf[j] * buf[j + i];
+    yinBuffer[0] = 1;
+    let runningSum = 0;
+    for (let tau = 1; tau < halfSize; tau++) {
+        runningSum += yinBuffer[tau];
+        yinBuffer[tau] *= tau / runningSum;
+    }
+
+    const threshold = 0.15;
+    let tauEstimate = -1;
+    for (let tau = 2; tau < halfSize; tau++) {
+        if (yinBuffer[tau] < threshold) {
+            while (tau + 1 < halfSize && yinBuffer[tau + 1] < yinBuffer[tau]) {
+                tau++;
+            }
+            tauEstimate = tau;
+            break;
         }
     }
 
-    let d = 0;
-    while (c[d] > c[d + 1]) d++;
-    let maxval = -1, maxpos = -1;
-    for (let i = d; i < SIZE; i++) {
-        if (c[i] > maxval) {
-            maxval = c[i];
-            maxpos = i;
+    if (tauEstimate === -1) return -1;
+
+    // Параболическая интерполяция для точности до 0.1 Гц
+    let betterTau = tauEstimate;
+    if (tauEstimate > 0 && tauEstimate < halfSize - 1) {
+        const s0 = yinBuffer[tauEstimate - 1];
+        const s1 = yinBuffer[tauEstimate];
+        const s2 = yinBuffer[tauEstimate + 1];
+        const denom = 2 * (2 * s1 - s2 - s0);
+        if (denom !== 0) {
+            betterTau += (s2 - s0) / denom;
         }
     }
 
-    let T0 = maxpos;
-    if (T0 > 0 && T0 < SIZE - 1) {
-        let x1 = c[T0 - 1], x2 = c[T0], x3 = c[T0 + 1];
-        let a = (x1 + x3 - 2 * x2) / 2;
-        let b = (x3 - x1) / 2;
-        if (a) T0 = T0 - b / (2 * a);
-    }
-
-    return sampleRate / T0;
+    return sampleRate / betterTau;
 }
+
+let stableFrames = 0;
 
 function updateTuner() {
     if (!tunerRunning) return;
     const buf = new Float32Array(analyser.fftSize);
     analyser.getFloatTimeDomainData(buf);
-    const freq = autoCorrelate(buf, audioCtx.sampleRate);
+    const freq = yinPitch(buf, audioCtx.sampleRate);
 
     if (freq !== -1 && freq > 55 && freq < 900) {
+        lastValidTime = Date.now();
+        // Плавное экспоненциальное сглаживание частоты
+        if (smoothFreq === 0 || Math.abs(freq - smoothFreq) > 15) {
+            smoothFreq = freq;
+            stableFrames = 0;
+        } else {
+            smoothFreq = smoothFreq * 0.78 + freq * 0.22;
+            stableFrames++;
+        }
+
         const mode = tuningSelect.value;
         const strings = GUITAR_TUNINGS[mode];
 
         let displayNote = "";
-        let cents = 0;
+        let targetCents = 0;
 
         if (mode !== 'chromatic' && strings.length > 0) {
             let closestIdx = 0;
             let minDiff = Infinity;
             strings.forEach((s, idx) => {
-                const diff = Math.abs(1200 * Math.log2(freq / s.freq));
+                const diff = Math.abs(1200 * Math.log2(smoothFreq / s.freq));
                 if (diff < minDiff) {
                     minDiff = diff;
                     closestIdx = idx;
@@ -268,7 +296,7 @@ function updateTuner() {
 
             const target = strings[closestIdx];
             displayNote = target.note;
-            cents = Math.floor(1200 * Math.log2(freq / target.freq));
+            targetCents = 1200 * Math.log2(smoothFreq / target.freq);
 
             targetBadge.textContent = `${target.string}-я струна (${target.note} • ${target.freq.toFixed(1)} Hz)`;
 
@@ -276,36 +304,46 @@ function updateTuner() {
                 b.classList.toggle('detected', i === closestIdx);
             });
 
-            if (Math.abs(cents) <= 5) {
+            // Струна засчитывается настроенной только если держится ровно ~0.4 сек
+            if (Math.abs(targetCents) <= 4 && stableFrames > 15) {
                 const btn = document.getElementById('str-btn-' + closestIdx);
                 if (btn) btn.classList.add('tuned');
             }
         } else {
-            const noteNum = 12 * (Math.log(freq / 440) / Math.log(2)) + 69;
+            const noteNum = 12 * (Math.log(smoothFreq / 440) / Math.log(2)) + 69;
             const roundedNote = Math.round(noteNum);
             const noteName = NOTES[roundedNote % 12];
             const octave = Math.floor(roundedNote / 12) - 1;
             displayNote = noteName + octave;
-            cents = Math.floor((noteNum - roundedNote) * 100);
+            targetCents = (noteNum - roundedNote) * 100;
         }
 
+        // Плавная инерция стрелки (убирает резкие скачки)
+        smoothCents = smoothCents * 0.72 + targetCents * 0.28;
+
         document.getElementById('note-name').textContent = displayNote;
-        document.getElementById('note-freq').textContent = freq.toFixed(1) + ' Hz';
+        document.getElementById('note-freq').textContent = smoothFreq.toFixed(1) + ' Hz';
 
         const needle = document.getElementById('tuner-needle');
-        const clampedCents = Math.max(-50, Math.min(50, cents));
+        const clampedCents = Math.max(-50, Math.min(50, smoothCents));
         needle.style.left = (50 + clampedCents) + '%';
 
         const status = document.getElementById('tuner-status');
-        if (Math.abs(cents) <= 5) {
+        if (Math.abs(smoothCents) <= 4) {
             needle.style.background = '#00e676';
             document.getElementById('note-name').style.color = '#00e676';
             status.textContent = '✔ СТРУНА НАСТРОЕНА';
         } else {
             needle.style.background = '#ff1744';
             document.getElementById('note-name').style.color = '#ffffff';
-            status.textContent = cents < 0 ? 'Подтяните колок ↑' : 'Ослабьте колок ↓';
+            status.textContent = smoothCents < 0 ? 'Подтяните колок ↑' : 'Ослабьте колок ↓';
         }
+    } else if (Date.now() - lastValidTime > 1200) {
+        // Плавно возвращаем стрелку в центр при тишине
+        smoothFreq = 0;
+        stableFrames = 0;
+        smoothCents = smoothCents * 0.85;
+        document.getElementById('tuner-needle').style.left = (50 + smoothCents) + '%';
     }
     requestAnimationFrame(updateTuner);
 }
