@@ -101,6 +101,7 @@ const GUITAR_TUNINGS = {
     ],
     chromatic: new Array()
 };
+
 let micStream = null;
 let analyser = null;
 let tunerRunning = false;
@@ -189,15 +190,20 @@ document.getElementById('btn-mic').addEventListener('click', async function() {
         });
         const source = ctx.createMediaStreamSource(micStream);
 
+        // Полосовой фильтр: пропускает только диапазон открытых струн гитары (60 - 400 Гц)
+        const highPass = ctx.createBiquadFilter();
+        highPass.type = 'highpass';
+        highPass.frequency.value = 55;
+
         const lowPass = ctx.createBiquadFilter();
         lowPass.type = 'lowpass';
-        lowPass.frequency.value = 600;
-        lowPass.Q.value = 0.7;
+        lowPass.frequency.value = 380;
 
         analyser = ctx.createAnalyser();
-        analyser.fftSize = 2048;
+        analyser.fftSize = 4096;
 
-        source.connect(lowPass);
+        source.connect(highPass);
+        highPass.connect(lowPass);
         lowPass.connect(analyser);
 
         tunerRunning = true;
@@ -213,22 +219,25 @@ document.getElementById('btn-mic').addEventListener('click', async function() {
     }
 });
 
+// Улучшенный YIN с поиском глобального минимума (исключает захват гармоник)
 function yinPitch(buf, sampleRate) {
     let rms = 0;
     for (let i = 0; i < buf.length; i++) rms += buf[i] * buf[i];
     rms = Math.sqrt(rms / buf.length);
-    if (rms < 0.012) return -1;
+    if (rms < 0.015) return -1;
 
-    const minTau = Math.floor(sampleRate / 750);
-    const maxTau = Math.min(Math.floor(buf.length / 2), Math.floor(sampleRate / 55));
+    const minTau = Math.floor(sampleRate / 420);
+    const maxTau = Math.min(Math.floor(buf.length / 2), Math.floor(sampleRate / 58));
     const yinBuffer = new Float32Array(maxTau + 1);
 
     let runningSum = 0;
     yinBuffer[0] = 1;
 
+    // Шаг по окну 2 для скорости без потери точности частоты
+    const windowSize = Math.floor(buf.length / 2);
     for (let tau = 1; tau <= maxTau; tau++) {
         let sum = 0;
-        for (let i = 0; i < maxTau; i++) {
+        for (let i = 0; i < windowSize; i += 2) {
             const delta = buf[i] - buf[i + tau];
             sum += delta * delta;
         }
@@ -236,13 +245,10 @@ function yinPitch(buf, sampleRate) {
         yinBuffer[tau] = (runningSum === 0) ? 1 : (sum * tau) / runningSum;
     }
 
-    const threshold = 0.16;
+    // Ищем первый уверенный локальный минимум ниже порога 0.12
     let tauEstimate = -1;
-    for (let tau = minTau; tau < maxTau; tau++) {
-        if (yinBuffer[tau] < threshold) {
-            while (tau + 1 < maxTau && yinBuffer[tau + 1] < yinBuffer[tau]) {
-                tau++;
-            }
+    for (let tau = minTau; tau < maxTau - 1; tau++) {
+        if (yinBuffer[tau] < 0.12 && yinBuffer[tau] < yinBuffer[tau - 1] && yinBuffer[tau] <= yinBuffer[tau + 1]) {
             tauEstimate = tau;
             break;
         }
@@ -251,14 +257,12 @@ function yinPitch(buf, sampleRate) {
     if (tauEstimate === -1) return -1;
 
     let betterTau = tauEstimate;
-    if (tauEstimate > 1 && tauEstimate < maxTau - 1) {
-        const s0 = yinBuffer[tauEstimate - 1];
-        const s1 = yinBuffer[tauEstimate];
-        const s2 = yinBuffer[tauEstimate + 1];
-        const denom = 2 * (2 * s1 - s2 - s0);
-        if (denom !== 0) {
-            betterTau += (s2 - s0) / denom;
-        }
+    const s0 = yinBuffer[tauEstimate - 1];
+    const s1 = yinBuffer[tauEstimate];
+    const s2 = yinBuffer[tauEstimate + 1];
+    const denom = 2 * (2 * s1 - s2 - s0);
+    if (denom !== 0) {
+        betterTau += (s2 - s0) / denom;
     }
 
     return sampleRate / betterTau;
@@ -269,28 +273,30 @@ function getMedian(arr) {
     const mid = Math.floor(sorted.length / 2);
     return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
+
 function updateTuner() {
     if (!tunerRunning) return;
     const buf = new Float32Array(analyser.fftSize);
     analyser.getFloatTimeDomainData(buf);
-    let rawFreq = yinPitch(buf, audioCtx.sampleRate);
+    const rawFreq = yinPitch(buf, audioCtx.sampleRate);
 
-    if (rawFreq !== -1 && rawFreq > 55 && rawFreq < 750) {
-        if (rawFreq > 355 && rawFreq < 430) {
-            rawFreq = rawFreq / 2;
-        }
-
+    if (rawFreq !== -1 && rawFreq > 58 && rawFreq < 420) {
         lastValidTime = Date.now();
 
         freqHistory.push(rawFreq);
-        if (freqHistory.length > 5) freqHistory.shift();
+        if (freqHistory.length > 7) freqHistory.shift();
+        if (freqHistory.length < 4) {
+            requestAnimationFrame(updateTuner);
+            return;
+        }
+
         const medianFreq = getMedian(freqHistory);
 
-        if (smoothFreq === 0 || Math.abs(medianFreq - smoothFreq) > 12) {
+        if (smoothFreq === 0 || Math.abs(1200 * Math.log2(medianFreq / smoothFreq)) > 80) {
             smoothFreq = medianFreq;
             stableFrames = 0;
         } else {
-            smoothFreq = smoothFreq * 0.8 + medianFreq * 0.2;
+            smoothFreq = smoothFreq * 0.75 + medianFreq * 0.25;
             stableFrames++;
         }
 
@@ -321,7 +327,7 @@ function updateTuner() {
                 b.classList.toggle('detected', i === closestIdx);
             });
 
-            if (Math.abs(targetCents) <= 4 && stableFrames > 15) {
+            if (Math.abs(targetCents) <= 3.5 && stableFrames > 22) {
                 const btn = document.getElementById('str-btn-' + closestIdx);
                 if (btn) btn.classList.add('tuned');
             }
@@ -334,7 +340,7 @@ function updateTuner() {
             targetCents = (noteNum - roundedNote) * 100;
         }
 
-        smoothCents = smoothCents * 0.78 + targetCents * 0.22;
+        smoothCents = smoothCents * 0.72 + targetCents * 0.28;
 
         document.getElementById('note-name').textContent = displayNote;
         document.getElementById('note-freq').textContent = smoothFreq.toFixed(1) + ' Hz';
@@ -344,7 +350,7 @@ function updateTuner() {
         needle.style.left = (50 + clampedCents) + '%';
 
         const status = document.getElementById('tuner-status');
-        if (Math.abs(smoothCents) <= 4) {
+        if (Math.abs(smoothCents) <= 3.5) {
             needle.style.background = '#00e676';
             document.getElementById('note-name').style.color = '#00e676';
             status.textContent = '✔ СТРУНА НАСТРОЕНА';
@@ -353,7 +359,7 @@ function updateTuner() {
             document.getElementById('note-name').style.color = '#ffffff';
             status.textContent = smoothCents < 0 ? 'Подтяните колок ↑' : 'Ослабьте колок ↓';
         }
-    } else if (Date.now() - lastValidTime > 1000) {
+    } else if (Date.now() - lastValidTime > 900) {
         smoothFreq = 0;
         stableFrames = 0;
         freqHistory = new Array();
