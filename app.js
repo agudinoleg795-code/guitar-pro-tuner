@@ -1,4 +1,4 @@
-// === ЧАСТЬ 1: РЕКЛАМА, АУДИОКОНТЕКСТ, ВКЛАДКИ И СТРОИ ===
+// === ЧАСТЬ 1 ИЗ 4: РЕКЛАМА, АУДИОКОНТЕКСТ, ВКЛАДКИ И СТРОИ ===
 const AdManager = {
     lastAdTime: 0,
     cooldownMs: 60000,
@@ -95,7 +95,7 @@ const GUITAR_TUNINGS = {
     ],
     chromatic: []
 };
-// === ЧАСТЬ 2: КНОПКИ СТРУН И АЛГОРИТМ YIN ===
+// === ЧАСТЬ 2 ИЗ 4: КНОПКИ СТРУН И АЛГОРИТМ YIN ===
 let micStream = null;
 let analyser = null;
 let tunerRunning = false;
@@ -115,11 +115,11 @@ function renderStrings() {
     stringsContainer.innerHTML = '';
 
     if (mode === 'chromatic') {
-        if (targetBadge) targetBadge.textContent = 'Режим: Хроматический';
+        if (targetBadge) targetBadge.textContent = 'Струна: Хроматический';
         return;
     }
 
-    if (targetBadge) targetBadge.textContent = 'Режим: Авто (или нажми на струну)';
+    if (targetBadge) targetBadge.textContent = 'Струна: Авто';
     GUITAR_TUNINGS[mode].forEach((str, idx) => {
         const btn = document.createElement('button');
         btn.className = 'string-btn';
@@ -129,12 +129,12 @@ function renderStrings() {
             playGuitarString(str.freq);
             if (lockedStringIdx === idx) {
                 lockedStringIdx = -1;
-                if (targetBadge) targetBadge.textContent = 'Режим: Авто';
+                if (targetBadge) targetBadge.textContent = 'Струна: Авто';
                 document.querySelectorAll('.string-btn').forEach(b => b.classList.remove('detected'));
             } else {
                 lockedStringIdx = idx;
                 smoothFreq = 0;
-                if (targetBadge) targetBadge.textContent = `Фиксация: ${str.string}-я (${str.note} • ${str.freq.toFixed(1)} Hz)`;
+                if (targetBadge) targetBadge.textContent = `Струна: ${str.string}-я (${str.note})`;
                 document.querySelectorAll('.string-btn').forEach((b, i) => {
                     b.classList.toggle('detected', i === idx);
                 });
@@ -232,7 +232,8 @@ function detectPitchYIN(buffer, sampleRate) {
 
     return sampleRate / betterTau;
 }
-// === ЧАСТЬ 3: ДВИЖЕНИЕ СТРЕЛКИ, МИКРОФОН И КАМЕРТОН ===
+
+// === ЧАСТЬ 3 ИЗ 4: МИКРОФОН, СТРЕЛКА И КАМЕРТОН ===
 function updateTuner() {
     if (!tunerRunning || !analyser) return;
 
@@ -242,10 +243,9 @@ function updateTuner() {
     const freq = detectPitchYIN(buffer, audioCtx.sampleRate);
     const now = performance.now();
 
-    const noteEl = document.getElementById('note-display');
-    const freqEl = document.getElementById('freq-display');
-    const centsEl = document.getElementById('cents-display');
-    const needleEl = document.getElementById('needle');
+    const noteEl = document.getElementById('note-name');
+    const freqEl = document.getElementById('note-freq');
+    const needleEl = document.getElementById('tuner-needle');
     const statusEl = document.getElementById('tuner-status');
 
     if (freq > 55 && freq < 1000) {
@@ -290,11 +290,10 @@ function updateTuner() {
 
         if (noteEl) noteEl.textContent = targetNote;
         if (freqEl) freqEl.textContent = smoothFreq.toFixed(1) + ' Hz';
-        if (centsEl) centsEl.textContent = (smoothCents > 0 ? '+' : '') + Math.round(smoothCents) + ' ct';
 
         if (needleEl) {
-            const angle = (smoothCents / 50) * 45;
-            needleEl.style.transform = `translateX(-50%) rotate(${angle}deg)`;
+            const percent = 50 + smoothCents;
+            needleEl.style.left = percent + '%';
             needleEl.classList.toggle('in-tune', Math.abs(smoothCents) <= 4);
         }
 
@@ -314,8 +313,7 @@ function updateTuner() {
         smoothFreq = 0;
         smoothCents *= 0.85;
         if (needleEl) {
-            const angle = (smoothCents / 50) * 45;
-            needleEl.style.transform = `translateX(-50%) rotate(${angle}deg)`;
+            needleEl.style.left = (50 + smoothCents) + '%';
             needleEl.classList.remove('in-tune');
         }
     }
@@ -375,16 +373,25 @@ if (btnMic) {
 }
 
 let toneOsc = null;
-const btnTone = document.getElementById('btn-tone');
+const btnTone = document.getElementById('btn-tone-toggle');
 const toneSlider = document.getElementById('tone-slider');
-const toneFreqLabel = document.getElementById('tone-freq-val');
+const toneHzLabel = document.getElementById('tone-hz');
 
 if (toneSlider) {
     toneSlider.addEventListener('input', () => {
-        if (toneFreqLabel) toneFreqLabel.textContent = toneSlider.value + ' Hz';
+        if (toneHzLabel) toneHzLabel.textContent = toneSlider.value;
         if (toneOsc) toneOsc.frequency.value = toneSlider.value;
     });
 }
+
+document.querySelectorAll('.btn-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+        const hz = chip.dataset.hz;
+        if (toneSlider) toneSlider.value = hz;
+        if (toneHzLabel) toneHzLabel.textContent = hz;
+        if (toneOsc) toneOsc.frequency.value = hz;
+    });
+});
 
 if (btnTone && toneSlider) {
     btnTone.addEventListener('click', function() {
@@ -392,7 +399,7 @@ if (btnTone && toneSlider) {
             toneOsc.stop();
             toneOsc.disconnect();
             toneOsc = null;
-            this.textContent = '🔊 Включить тон';
+            this.textContent = '🔊 Включить звук';
             this.classList.remove('stop');
         } else {
             const ctx = getAudioContext();
@@ -409,78 +416,114 @@ if (btnTone && toneSlider) {
         }
     });
 }
-// === ЧАСТЬ 4: МЕТРОНОМ ===
+// === ЧАСТЬ 4 ИЗ 4: МЕТРОНОМ ===
 let metroTimer = null;
 let metroRunning = false;
 let currentBeat = 0;
+let tapTimes = [];
 
+const timeSigSelect = document.getElementById('time-sig');
+const beatIndicators = document.getElementById('beat-indicators');
+const bpmNum = document.getElementById('bpm-num');
 const bpmSlider = document.getElementById('bpm-slider');
-const bpmValue = document.getElementById('bpm-value');
-const beatsSelect = document.getElementById('beats-select');
-const btnMetro = document.getElementById('btn-metro');
-const beatDotsContainer = document.getElementById('beat-dots');
+const bpmMinus = document.getElementById('bpm-minus');
+const bpmPlus = document.getElementById('bpm-plus');
+const soundTypeSelect = document.getElementById('sound-type');
+const btnTap = document.getElementById('btn-tap');
+const btnMetroStart = document.getElementById('btn-metro-start');
 
-// Отрисовка кружков-долей (например, 4/4 -> 4 кружка)
-function renderBeatDots() {
-    if (!beatDotsContainer) return;
-    const totalBeats = beatsSelect ? parseInt(beatsSelect.value, 10) : 4;
-    beatDotsContainer.innerHTML = '';
-    for (let i = 0; i < totalBeats; i++) {
-        const dot = document.createElement('span');
+function renderBeatIndicators() {
+    if (!beatIndicators) return;
+    const total = timeSigSelect ? parseInt(timeSigSelect.value, 10) : 4;
+    beatIndicators.innerHTML = '';
+    for (let i = 0; i < total; i++) {
+        const dot = document.createElement('div');
         dot.className = 'beat-dot';
-        dot.id = 'beat-dot-' + i;
-        beatDotsContainer.appendChild(dot);
+        beatIndicators.appendChild(dot);
     }
 }
 
-if (beatsSelect) {
-    beatsSelect.addEventListener('change', () => {
+function setBpm(val) {
+    const clamped = Math.max(30, Math.min(260, parseInt(val, 10) || 120));
+    if (bpmSlider) bpmSlider.value = clamped;
+    if (bpmNum) bpmNum.textContent = clamped;
+    if (metroRunning) {
+        stopMetronome();
+        startMetronome();
+    }
+}
+
+if (timeSigSelect) {
+    timeSigSelect.addEventListener('change', () => {
         currentBeat = 0;
-        renderBeatDots();
+        renderBeatIndicators();
     });
 }
-renderBeatDots();
+renderBeatIndicators();
 
-if (bpmSlider) {
-    bpmSlider.addEventListener('input', () => {
-        if (bpmValue) bpmValue.textContent = bpmSlider.value;
-        if (metroRunning) {
-            stopMetronome();
-            startMetronome();
+if (bpmSlider) bpmSlider.addEventListener('input', () => setBpm(bpmSlider.value));
+if (bpmMinus) bpmMinus.addEventListener('click', () => setBpm(parseInt(bpmSlider.value, 10) - 1));
+if (bpmPlus) bpmPlus.addEventListener('click', () => setBpm(parseInt(bpmSlider.value, 10) + 1));
+
+if (btnTap) {
+    btnTap.addEventListener('click', () => {
+        const now = performance.now();
+        if (tapTimes.length > 0 && now - tapTimes[tapTimes.length - 1] > 2000) {
+            tapTimes = [];
+        }
+        tapTimes.push(now);
+        if (tapTimes.length > 4) tapTimes.shift();
+
+        if (tapTimes.length >= 2) {
+            let sum = 0;
+            for (let i = 1; i < tapTimes.length; i++) {
+                sum += tapTimes[i] - tapTimes[i - 1];
+            }
+            const avgInterval = sum / (tapTimes.length - 1);
+            setBpm(Math.round(60000 / avgInterval));
         }
     });
 }
 
-// Звук щелчка метронома (акцент на первую долю)
 function playMetroClick(isAccent) {
     const ctx = getAudioContext();
+    const type = soundTypeSelect ? soundTypeSelect.value : 'wood';
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
 
-    osc.type = 'triangle';
-    osc.frequency.value = isAccent ? 1200 : 800;
-
-    gain.gain.setValueAtTime(isAccent ? 0.6 : 0.35, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.05);
+    if (type === 'wood') {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(isAccent ? 1100 : 750, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(200, ctx.currentTime + 0.04);
+        gain.gain.setValueAtTime(isAccent ? 0.7 : 0.4, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.045);
+    } else if (type === 'beep') {
+        osc.type = 'sine';
+        osc.frequency.value = isAccent ? 1320 : 880;
+        gain.gain.setValueAtTime(isAccent ? 0.5 : 0.3, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.06);
+    } else {
+        osc.type = 'square';
+        osc.frequency.value = isAccent ? 3200 : 2400;
+        gain.gain.setValueAtTime(isAccent ? 0.35 : 0.2, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.025);
+    }
 
     osc.connect(gain);
     gain.connect(ctx.destination);
-
     osc.start();
-    osc.stop(ctx.currentTime + 0.05);
+    osc.stop(ctx.currentTime + 0.065);
 }
 
 function tickMetronome() {
-    const totalBeats = beatsSelect ? parseInt(beatsSelect.value, 10) : 4;
-    const isAccent = currentBeat === 0;
+    const total = timeSigSelect ? parseInt(timeSigSelect.value, 10) : 4;
+    playMetroClick(currentBeat === 0);
 
-    playMetroClick(isAccent);
-
-    document.querySelectorAll('.beat-dot').forEach((dot, idx) => {
+    document.querySelectorAll('#beat-indicators .beat-dot').forEach((dot, idx) => {
         dot.classList.toggle('active', idx === currentBeat);
     });
 
-    currentBeat = (currentBeat + 1) % totalBeats;
+    currentBeat = (currentBeat + 1) % total;
 }
 
 function startMetronome() {
@@ -496,19 +539,19 @@ function stopMetronome() {
     clearInterval(metroTimer);
     metroTimer = null;
     metroRunning = false;
-    document.querySelectorAll('.beat-dot').forEach(dot => dot.classList.remove('active'));
+    document.querySelectorAll('#beat-indicators .beat-dot').forEach(dot => dot.classList.remove('active'));
 }
 
-if (btnMetro) {
-    btnMetro.addEventListener('click', function() {
+if (btnMetroStart) {
+    btnMetroStart.addEventListener('click', function() {
         if (metroRunning) {
             stopMetronome();
-            this.textContent = '▶ Старт';
+            this.textContent = '▶ СТАРТ';
             this.classList.remove('stop');
         } else {
             getAudioContext();
             startMetronome();
-            this.textContent = '⏹ Стоп';
+            this.textContent = '⏹ СТОП';
             this.classList.add('stop');
         }
     });
