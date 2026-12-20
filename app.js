@@ -1,4 +1,4 @@
-// === ЧАСТЬ 1 ИЗ 4: РЕКЛАМА, АУДИОКОНТЕКСТ, ВКЛАДКИ И СТРОИ ===
+// === ЧАСТЬ 1 ИЗ 5: РЕКЛАМА, АУДИОКОНТЕКСТ, ВКЛАДКИ И СТРОИ ===
 const AdManager = {
     lastAdTime: 0,
     cooldownMs: 60000,
@@ -95,12 +95,13 @@ const GUITAR_TUNINGS = {
     ],
     chromatic: []
 };
-// === ЧАСТЬ 2 ИЗ 4: КНОПКИ СТРУН И СТАБИЛЬНЫЙ ДЕТЕКТОР ЧАСТОТЫ ===
+// === ЧАСТЬ 2 ИЗ 5: КНОПКИ СТРУН, ЭТАЛОН И АЛГОРИТМ YIN ===
 let micStream = null;
 let analyser = null;
 let tunerRunning = false;
 let lockedStringIdx = -1;
 let smoothCents = 0;
+let targetCents = 0;
 let smoothFreq = 0;
 let freqHistory = [];
 let lastValidTime = 0;
@@ -183,78 +184,77 @@ function playGuitarString(freq) {
     osc2.stop(ctx.currentTime + 1.5);
 }
 
-// Быстрая и точная автокорреляция с отсечением обертонов и шума
-function detectPitchStable(buf, sampleRate) {
+function detectPitchYIN(buf, sampleRate) {
     const SIZE = buf.length;
     let rms = 0;
     for (let i = 0; i < SIZE; i++) rms += buf[i] * buf[i];
     rms = Math.sqrt(rms / SIZE);
-    if (rms < 0.015) return -1; // Шумоподавитель
+    if (rms < 0.012) return -1;
 
-    // Обрезаем тихие хвосты буфера для чистого периода
-    let r1 = 0, r2 = SIZE - 1;
-    const thres = 0.2;
-    for (let i = 0; i < SIZE / 2; i++) {
-        if (Math.abs(buf[i]) < thres) { r1 = i; break; }
-    }
-    for (let i = 1; i < SIZE / 2; i++) {
-        if (Math.abs(buf[SIZE - i]) < thres) { r2 = SIZE - i; break; }
-    }
+    const minLag = Math.floor(sampleRate / 450);
+    const maxLag = Math.floor(sampleRate / 55);
+    const halfSize = Math.floor(SIZE / 2);
+    if (maxLag >= halfSize) return -1;
 
-    const trimmed = buf.slice(r1, r2);
-    const len = trimmed.length;
-    if (len < 100) return -1;
-
-    // Считаем автокорреляцию только в гитарном диапазоне (от 60 Гц до 500 Гц)
-    const minLag = Math.floor(sampleRate / 500);
-    const maxLag = Math.min(len - 1, Math.floor(sampleRate / 60));
-
-    const c = new Float32Array(maxLag + 1);
-    for (let lag = minLag; lag <= maxLag; lag++) {
+    const diff = new Float32Array(maxLag + 1);
+    for (let lag = 1; lag <= maxLag; lag++) {
         let sum = 0;
-        for (let i = 0; i < len - lag; i++) {
-            sum += trimmed[i] * trimmed[i + lag];
+        for (let i = 0; i < halfSize; i++) {
+            const delta = buf[i] - buf[i + lag];
+            sum += delta * delta;
         }
-        c[lag] = sum;
+        diff[lag] = sum;
     }
 
-    // Ищем первый глобальный пик с порогом 0.9 от максимума (защита от октавных прыжков!)
-    let maxVal = -1;
-    for (let lag = minLag; lag <= maxLag; lag++) {
-        if (c[lag] > maxVal) maxVal = c[lag];
+    const cmndf = new Float32Array(maxLag + 1);
+    cmndf[0] = 1;
+    let runningSum = 0;
+    for (let lag = 1; lag <= maxLag; lag++) {
+        runningSum += diff[lag];
+        cmndf[lag] = runningSum > 0 ? (diff[lag] * lag) / runningSum : 1;
     }
-    if (maxVal <= 0) return -1;
 
+    const threshold = 0.15;
     let bestLag = -1;
-    const peakThreshold = maxVal * 0.88;
-    for (let lag = minLag + 1; lag < maxLag - 1; lag++) {
-        if (c[lag] >= peakThreshold && c[lag] >= c[lag - 1] && c[lag] >= c[lag + 1]) {
+    for (let lag = minLag; lag <= maxLag; lag++) {
+        if (cmndf[lag] < threshold) {
+            while (lag + 1 <= maxLag && cmndf[lag + 1] < cmndf[lag]) {
+                lag++;
+            }
             bestLag = lag;
             break;
         }
     }
 
-    if (bestLag === -1) return -1;
+    if (bestLag === -1) {
+        let minVal = 0.35;
+        for (let lag = minLag; lag <= maxLag; lag++) {
+            if (cmndf[lag] < minVal) {
+                minVal = cmndf[lag];
+                bestLag = lag;
+            }
+        }
+    }
 
-    // Параболическая интерполяция для плавности до 0.05 Гц
-    const x1 = c[bestLag - 1], x2 = c[bestLag], x3 = c[bestLag + 1];
+    if (bestLag === -1 || bestLag <= 1 || bestLag >= maxLag) return -1;
+
+    const x1 = cmndf[bestLag - 1];
+    const x2 = cmndf[bestLag];
+    const x3 = cmndf[bestLag + 1];
     const a = (x1 + x3 - 2 * x2) / 2;
     const b = (x3 - x1) / 2;
-    const exactLag = a ? bestLag - b / (2 * a) : bestLag;
+    const exactLag = a !== 0 ? bestLag - b / (2 * a) : bestLag;
 
     return sampleRate / exactLag;
 }
-
-
-
-// === ЧАСТЬ 3 ИЗ 4: ПЛАВНАЯ СТРЕЛКА, ПОДСВЕТКА ПОПАДАНИЯ И КАМЕРТОН ===
+// === ЧАСТЬ 3 ИЗ 5: ОБНОВЛЕНИЕ ЭКРАНА И ПЛАВНАЯ СТРЕЛКА ===
 function updateTuner() {
     if (!tunerRunning || !analyser) return;
 
     const buffer = new Float32Array(analyser.fftSize);
     analyser.getFloatTimeDomainData(buffer);
 
-    const rawFreq = detectPitchStable(buffer, audioCtx.sampleRate);
+    const rawFreq = detectPitchYIN(buffer, audioCtx.sampleRate);
     const now = performance.now();
 
     const noteEl = document.getElementById('note-name');
@@ -262,21 +262,18 @@ function updateTuner() {
     const needleEl = document.getElementById('tuner-needle');
     const statusEl = document.getElementById('tuner-status');
 
-    if (rawFreq > 60 && rawFreq < 500) {
+    if (rawFreq > 55 && rawFreq < 450) {
         lastValidTime = now;
 
-        // Медианный фильтр на 5 последних замеров — полностью убивает одиночные скачки!
         freqHistory.push(rawFreq);
-        if (freqHistory.length > 5) freqHistory.shift();
+        if (freqHistory.length > 7) freqHistory.shift();
         const sorted = [...freqHistory].sort((a, b) => a - b);
         const medianFreq = sorted[Math.floor(sorted.length / 2)];
 
-        // Если скачок больше 1.5 полутонов (сменили струну) — сбрасываем сглаживание сразу
         if (smoothFreq === 0 || Math.abs(12 * Math.log2(medianFreq / smoothFreq)) > 1.5) {
             smoothFreq = medianFreq;
         } else {
-            // Плавная инерция стрелки
-            smoothFreq = smoothFreq * 0.82 + medianFreq * 0.18;
+            smoothFreq = smoothFreq * 0.86 + medianFreq * 0.14;
         }
 
         const mode = tuningSelect ? tuningSelect.value : 'chromatic';
@@ -312,35 +309,59 @@ function updateTuner() {
         }
 
         const cents = 1200 * Math.log2(smoothFreq / targetFreq);
-        const clampedCents = Math.max(-50, Math.min(50, cents));
-        smoothCents = smoothCents * 0.8 + clampedCents * 0.2;
+        targetCents = Math.max(-50, Math.min(50, cents));
+    } else if (now - lastValidTime > 1200) {
+        smoothFreq = 0;
+        freqHistory = [];
+        inTuneFrames = 0;
+        targetCents = 0;
+        if (noteEl) {
+            noteEl.style.color = '';
+            noteEl.style.textShadow = 'none';
+        }
+    }
 
-        // Попадание в ноту (±5 центов — стандарт гитарных тюнеров)
+    // Аналоговое плавное скольжение стрелки каждый кадр
+    smoothCents += (targetCents - smoothCents) * 0.12;
+
+    if (smoothFreq > 0) {
         const isInTune = Math.abs(smoothCents) <= 5;
         if (isInTune) {
             inTuneFrames++;
         } else {
             inTuneFrames = 0;
         }
-        const confirmedInTune = inTuneFrames >= 4;
+        const confirmedInTune = inTuneFrames >= 5;
+
+        const mode = tuningSelect ? tuningSelect.value : 'chromatic';
+        let displayNote = '';
+        if (mode === 'chromatic') {
+            const midi = Math.round(12 * Math.log2(smoothFreq / 440) + 69);
+            displayNote = NOTES[(midi % 12 + 12) % 12] + (Math.floor(midi / 12) - 1);
+        } else {
+            const strings = GUITAR_TUNINGS[mode];
+            let chosenIdx = lockedStringIdx;
+            if (chosenIdx === -1) {
+                let minDiff = Infinity;
+                strings.forEach((s, i) => {
+                    const diff = Math.abs(12 * Math.log2(smoothFreq / s.freq));
+                    if (diff < minDiff) {
+                        minDiff = diff;
+                        chosenIdx = i;
+                    }
+                });
+            }
+            displayNote = strings[chosenIdx].note;
+        }
 
         if (noteEl) {
-            noteEl.textContent = targetNote;
+            noteEl.textContent = displayNote;
             noteEl.style.color = confirmedInTune ? '#22c55e' : '#ffffff';
             noteEl.style.textShadow = confirmedInTune ? '0 0 20px rgba(34, 197, 94, 0.8)' : 'none';
         }
         if (freqEl) {
             freqEl.textContent = smoothFreq.toFixed(1) + ' Hz';
         }
-
-        if (needleEl) {
-            const percent = 50 + smoothCents;
-            needleEl.style.left = percent + '%';
-            needleEl.style.backgroundColor = confirmedInTune ? '#22c55e' : (Math.abs(smoothCents) <= 15 ? '#f59e0b' : '#ef4444');
-            needleEl.style.boxShadow = confirmedInTune ? '0 0 12px #22c55e' : 'none';
-            needleEl.classList.toggle('in-tune', confirmedInTune);
-        }
-
         if (statusEl) {
             if (confirmedInTune) {
                 statusEl.textContent = '✅ ТОЧНО НАСТРОЕНО!';
@@ -356,26 +377,20 @@ function updateTuner() {
                 statusEl.style.borderColor = 'transparent';
             }
         }
-    } else if (now - lastValidTime > 1500) {
-        smoothFreq = 0;
-        freqHistory = [];
-        inTuneFrames = 0;
-        smoothCents *= 0.85;
-        if (noteEl) {
-            noteEl.style.color = '';
-            noteEl.style.textShadow = 'none';
-        }
-        if (needleEl) {
-            needleEl.style.left = (50 + smoothCents) + '%';
-            needleEl.style.backgroundColor = '';
-            needleEl.style.boxShadow = 'none';
-            needleEl.classList.remove('in-tune');
-        }
+    }
+
+    if (needleEl) {
+        const percent = 50 + smoothCents;
+        needleEl.style.left = percent + '%';
+        const activeTune = smoothFreq > 0 && inTuneFrames >= 5;
+        needleEl.style.backgroundColor = smoothFreq === 0 ? '' : (activeTune ? '#22c55e' : (Math.abs(smoothCents) <= 15 ? '#f59e0b' : '#ef4444'));
+        needleEl.style.boxShadow = activeTune ? '0 0 12px #22c55e' : 'none';
+        needleEl.classList.toggle('in-tune', activeTune);
     }
 
     requestAnimationFrame(updateTuner);
 }
-
+// === ЧАСТЬ 4 ИЗ 5: МИКРОФОН И КАМЕРТОН ===
 const btnMic = document.getElementById('btn-mic');
 if (btnMic) {
     btnMic.addEventListener('click', async function() {
@@ -403,19 +418,19 @@ if (btnMic) {
             });
             const source = ctx.createMediaStreamSource(micStream);
 
-            // Фильтр низких частот на 700 Гц (пропускает 1-ю струну 330 Гц, но режет свист)
             const lowpass = ctx.createBiquadFilter();
             lowpass.type = 'lowpass';
-            lowpass.frequency.value = 700;
+            lowpass.frequency.value = 550;
 
             analyser = ctx.createAnalyser();
-            analyser.fftSize = 2048; // В 2 раза быстрее отклик, без тормозов на телефоне!
+            analyser.fftSize = 4096;
 
             source.connect(lowpass);
             lowpass.connect(analyser);
 
             tunerRunning = true;
             smoothCents = 0;
+            targetCents = 0;
             smoothFreq = 0;
             freqHistory = [];
             inTuneFrames = 0;
@@ -431,7 +446,6 @@ if (btnMic) {
     });
 }
 
-// === КАМЕРТОН ===
 let toneOsc = null;
 const btnTone = document.getElementById('btn-tone-toggle');
 const toneSlider = document.getElementById('tone-slider');
@@ -477,7 +491,7 @@ if (btnTone && toneSlider) {
     });
 }
 
-// === ЧАСТЬ 4 ИЗ 4: МЕТРОНОМ ===
+// === ЧАСТЬ 5 ИЗ 5: МЕТРОНОМ ===
 let metroTimer = null;
 let metroRunning = false;
 let currentBeat = 0;
@@ -560,60 +574,68 @@ function playMetroClick(isAccent) {
         gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.045);
     } else if (type === 'beep') {
         osc.type = 'sine';
-        osc.frequency.value = isAccent ? 1320 : 880;
+        osc.frequency.value = isAccent ? 1200 : 800;
         gain.gain.setValueAtTime(isAccent ? 0.5 : 0.3, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.06);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.05);
     } else {
         osc.type = 'square';
-        osc.frequency.value = isAccent ? 3200 : 2400;
-        gain.gain.setValueAtTime(isAccent ? 0.35 : 0.2, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.025);
+        osc.frequency.value = isAccent ? 3000 : 2000;
+        gain.gain.setValueAtTime(isAccent ? 0.25 : 0.15, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.03);
     }
 
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start();
-    osc.stop(ctx.currentTime + 0.065);
+    osc.stop(ctx.currentTime + 0.06);
 }
 
 function tickMetronome() {
     const total = timeSigSelect ? parseInt(timeSigSelect.value, 10) : 4;
-    playMetroClick(currentBeat === 0);
+    const isAccent = currentBeat === 0;
+    playMetroClick(isAccent);
 
-    document.querySelectorAll('#beat-indicators .beat-dot').forEach((dot, idx) => {
-        dot.classList.toggle('active', idx === currentBeat);
-    });
+    const dots = document.querySelectorAll('.beat-dot');
+    dots.forEach((d, idx) => d.classList.toggle('active', idx === currentBeat));
 
     currentBeat = (currentBeat + 1) % total;
 }
 
 function startMetronome() {
-    const bpm = bpmSlider ? parseInt(bpmSlider.value, 10) : 120;
-    const intervalMs = (60 / bpm) * 1000;
+    if (metroRunning) return;
+    metroRunning = true;
     currentBeat = 0;
+    const bpm = bpmSlider ? parseInt(bpmSlider.value, 10) : 120;
+    const intervalMs = 60000 / bpm;
+
     tickMetronome();
     metroTimer = setInterval(tickMetronome, intervalMs);
-    metroRunning = true;
+
+    if (btnMetroStart) {
+        btnMetroStart.textContent = '⏹ СТОП';
+        btnMetroStart.classList.add('stop');
+    }
 }
 
 function stopMetronome() {
-    clearInterval(metroTimer);
-    metroTimer = null;
     metroRunning = false;
-    document.querySelectorAll('#beat-indicators .beat-dot').forEach(dot => dot.classList.remove('active'));
+    if (metroTimer) {
+        clearInterval(metroTimer);
+        metroTimer = null;
+    }
+    document.querySelectorAll('.beat-dot').forEach(d => d.classList.remove('active'));
+    if (btnMetroStart) {
+        btnMetroStart.textContent = '▶ СТАРТ';
+        btnMetroStart.classList.remove('stop');
+    }
 }
 
 if (btnMetroStart) {
-    btnMetroStart.addEventListener('click', function() {
+    btnMetroStart.addEventListener('click', () => {
         if (metroRunning) {
             stopMetronome();
-            this.textContent = '▶ СТАРТ';
-            this.classList.remove('stop');
         } else {
-            getAudioContext();
             startMetronome();
-            this.textContent = '⏹ СТОП';
-            this.classList.add('stop');
         }
     });
 }
