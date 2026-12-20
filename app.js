@@ -95,7 +95,7 @@ const GUITAR_TUNINGS = {
     ],
     chromatic: []
 };
-// === ЧАСТЬ 2 ИЗ 5: КНОПКИ СТРУН, ЭТАЛОН И АЛГОРИТМ YIN ===
+// === ЧАСТЬ 2 ИЗ 5: КНОПКИ СТРУН, ЭТАЛОН И УСИЛЕННЫЙ YIN ДЛЯ 5-6 СТРУН ===
 let micStream = null;
 let analyser = null;
 let tunerRunning = false;
@@ -184,14 +184,24 @@ function playGuitarString(freq) {
     osc2.stop(ctx.currentTime + 1.5);
 }
 
+function parabolicLag(cmndf, lag) {
+    if (lag <= 1 || lag >= cmndf.length - 1) return lag;
+    const x1 = cmndf[lag - 1];
+    const x2 = cmndf[lag];
+    const x3 = cmndf[lag + 1];
+    const a = (x1 + x3 - 2 * x2) / 2;
+    const b = (x3 - x1) / 2;
+    return a !== 0 ? lag - b / (2 * a) : lag;
+}
+
 function detectPitchYIN(buf, sampleRate) {
     const SIZE = buf.length;
     let rms = 0;
     for (let i = 0; i < SIZE; i++) rms += buf[i] * buf[i];
     rms = Math.sqrt(rms / SIZE);
-    if (rms < 0.012) return -1;
+    if (rms < 0.008) return -1;
 
-    const minLag = Math.floor(sampleRate / 450);
+    const minLag = Math.floor(sampleRate / 420);
     const maxLag = Math.floor(sampleRate / 55);
     const halfSize = Math.floor(SIZE / 2);
     if (maxLag >= halfSize) return -1;
@@ -214,7 +224,7 @@ function detectPitchYIN(buf, sampleRate) {
         cmndf[lag] = runningSum > 0 ? (diff[lag] * lag) / runningSum : 1;
     }
 
-    const threshold = 0.15;
+    const threshold = 0.16;
     let bestLag = -1;
     for (let lag = minLag; lag <= maxLag; lag++) {
         if (cmndf[lag] < threshold) {
@@ -227,7 +237,7 @@ function detectPitchYIN(buf, sampleRate) {
     }
 
     if (bestLag === -1) {
-        let minVal = 0.35;
+        let minVal = 0.38;
         for (let lag = minLag; lag <= maxLag; lag++) {
             if (cmndf[lag] < minVal) {
                 minVal = cmndf[lag];
@@ -238,16 +248,24 @@ function detectPitchYIN(buf, sampleRate) {
 
     if (bestLag === -1 || bestLag <= 1 || bestLag >= maxLag) return -1;
 
-    const x1 = cmndf[bestLag - 1];
-    const x2 = cmndf[bestLag];
-    const x3 = cmndf[bestLag + 1];
-    const a = (x1 + x3 - 2 * x2) / 2;
-    const b = (x3 - x1) / 2;
-    const exactLag = a !== 0 ? bestLag - b / (2 * a) : bestLag;
+    // Защита для 5-й и 6-й струн: если поймали 2-ю гармонику, проверяем октаву ниже (lag * 2)
+    const doubleLag = bestLag * 2;
+    if (doubleLag < maxLag - 2) {
+        let searchStart = Math.max(minLag, doubleLag - 4);
+        let searchEnd = Math.min(maxLag - 1, doubleLag + 4);
+        let subLag = doubleLag;
+        for (let l = searchStart; l <= searchEnd; l++) {
+            if (cmndf[l] < cmndf[subLag]) subLag = l;
+        }
+        if (cmndf[subLag] < 0.28) {
+            bestLag = subLag;
+        }
+    }
 
-    return sampleRate / exactLag;
+    return sampleRate / parabolicLag(cmndf, bestLag);
 }
-// === ЧАСТЬ 3 ИЗ 5: ОБНОВЛЕНИЕ ЭКРАНА И ПЛАВНАЯ СТРЕЛКА ===
+
+// === ЧАСТЬ 3 ИЗ 5: ОБНОВЛЕНИЕ ЭКРАНА И МАКСИМАЛЬНО ПЛАВНАЯ СТРЕЛКА ===
 function updateTuner() {
     if (!tunerRunning || !analyser) return;
 
@@ -262,18 +280,19 @@ function updateTuner() {
     const needleEl = document.getElementById('tuner-needle');
     const statusEl = document.getElementById('tuner-status');
 
-    if (rawFreq > 55 && rawFreq < 450) {
+    if (rawFreq > 55 && rawFreq < 420) {
         lastValidTime = now;
 
+        // Медианный фильтр на 9 последних замеров — отсеивает любые выбросы на 5-й и 6-й струнах
         freqHistory.push(rawFreq);
-        if (freqHistory.length > 7) freqHistory.shift();
+        if (freqHistory.length > 9) freqHistory.shift();
         const sorted = [...freqHistory].sort((a, b) => a - b);
         const medianFreq = sorted[Math.floor(sorted.length / 2)];
 
         if (smoothFreq === 0 || Math.abs(12 * Math.log2(medianFreq / smoothFreq)) > 1.5) {
             smoothFreq = medianFreq;
         } else {
-            smoothFreq = smoothFreq * 0.86 + medianFreq * 0.14;
+            smoothFreq = smoothFreq * 0.92 + medianFreq * 0.08;
         }
 
         const mode = tuningSelect ? tuningSelect.value : 'chromatic';
@@ -310,7 +329,7 @@ function updateTuner() {
 
         const cents = 1200 * Math.log2(smoothFreq / targetFreq);
         targetCents = Math.max(-50, Math.min(50, cents));
-    } else if (now - lastValidTime > 1200) {
+    } else if (now - lastValidTime > 1400) {
         smoothFreq = 0;
         freqHistory = [];
         inTuneFrames = 0;
@@ -321,8 +340,8 @@ function updateTuner() {
         }
     }
 
-    // Аналоговое плавное скольжение стрелки каждый кадр
-    smoothCents += (targetCents - smoothCents) * 0.12;
+    // Ультра-плавный аналоговый ход стрелки
+    smoothCents += (targetCents - smoothCents) * 0.055;
 
     if (smoothFreq > 0) {
         const isInTune = Math.abs(smoothCents) <= 5;
@@ -331,7 +350,7 @@ function updateTuner() {
         } else {
             inTuneFrames = 0;
         }
-        const confirmedInTune = inTuneFrames >= 5;
+        const confirmedInTune = inTuneFrames >= 6;
 
         const mode = tuningSelect ? tuningSelect.value : 'chromatic';
         let displayNote = '';
@@ -382,7 +401,7 @@ function updateTuner() {
     if (needleEl) {
         const percent = 50 + smoothCents;
         needleEl.style.left = percent + '%';
-        const activeTune = smoothFreq > 0 && inTuneFrames >= 5;
+        const activeTune = smoothFreq > 0 && inTuneFrames >= 6;
         needleEl.style.backgroundColor = smoothFreq === 0 ? '' : (activeTune ? '#22c55e' : (Math.abs(smoothCents) <= 15 ? '#f59e0b' : '#ef4444'));
         needleEl.style.boxShadow = activeTune ? '0 0 12px #22c55e' : 'none';
         needleEl.classList.toggle('in-tune', activeTune);
@@ -390,7 +409,8 @@ function updateTuner() {
 
     requestAnimationFrame(updateTuner);
 }
-// === ЧАСТЬ 4 ИЗ 5: МИКРОФОН И КАМЕРТОН ===
+
+// === ЧАСТЬ 4 ИЗ 5: МИКРОФОН (8192) И КАМЕРТОН ===
 const btnMic = document.getElementById('btn-mic');
 if (btnMic) {
     btnMic.addEventListener('click', async function() {
@@ -420,10 +440,10 @@ if (btnMic) {
 
             const lowpass = ctx.createBiquadFilter();
             lowpass.type = 'lowpass';
-            lowpass.frequency.value = 550;
+            lowpass.frequency.value = 500;
 
             analyser = ctx.createAnalyser();
-            analyser.fftSize = 4096;
+            analyser.fftSize = 8192;
 
             source.connect(lowpass);
             lowpass.connect(analyser);
@@ -490,6 +510,7 @@ if (btnTone && toneSlider) {
         }
     });
 }
+
 
 // === ЧАСТЬ 5 ИЗ 5: МЕТРОНОМ ===
 let metroTimer = null;
